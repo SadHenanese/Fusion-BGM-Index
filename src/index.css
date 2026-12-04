@@ -1,0 +1,109 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+  --ease-out: cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+* { box-sizing: border-box; }
+
+html, body, #root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  background: #111113;
+  color: #f0f1f4;
+  /* 西文用系统 Segoe UI，中文优先用带真实 Medium 字重的 Noto Sans SC（缺失时回退雅黑）。
+     雅黑只有 300/400/700，500 字重只能靠浏览器合成粗体，小字号下笔画会发虚。 */
+  font-family: 'Segoe UI', 'Noto Sans SC', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 19px;
+  letter-spacing: 0;
+  -webkit-font-smoothing: antialiased;
+  /* 不用 optimizeLegibility：它会强制开启字距调整与连字，12px 下反而产生半像素位移 */
+  text-rendering: auto;
+  user-select: none;
+}
+
+input, textarea { user-select: text; }
+img { -webkit-user-drag: none; }
+
+::selection {
+  background: rgba(157, 177, 232, 0.28);
+  color: #ffffff;
+}
+
+/* 滚动条：细、无轨道、悬停才提亮，避免出现一条常驻的亮条 */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: #34353b;
+  border: 3px solid transparent;
+  border-radius: 8px;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover { background: #484a52; background-clip: content-box; }
+
+/* 表单控件基础：统一去掉浏览器默认外观，实际样式由组件控制 */
+input[type='number']::-webkit-outer-spin-button,
+input[type='number']::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+/* 播放进度 / 音量：实心填充，不做装饰性渐变 */
+input[type='range'] {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+input[type='range']::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--range-fill, #9db1e8) 0%,
+    var(--range-fill, #9db1e8) var(--range-progress, 0%),
+    rgba(255, 255, 255, 0.11) var(--range-progress, 0%),
+    rgba(255, 255, 255, 0.11) 100%
+  );
+}
+input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 10px;
+  height: 10px;
+  margin-top: -3.5px;
+  border-radius: 50%;
+  background: #ebe7dc;
+  transition: transform 0.12s var(--ease-out), box-shadow 0.12s var(--ease-out);
+}
+input[type='range']:hover::-webkit-slider-thumb { transform: scale(1.15); }
+input[type='range']:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 3px rgba(157, 177, 232, 0.30);
+}
+input[type='range']:disabled { cursor: default; }
+input[type='range']:disabled::-webkit-slider-thumb {
+  background: #5b5e66;
+  transform: none;
+  box-shadow: none;
+}
+
+@layer utilities {
+  .no-scrollbar { scrollbar-width: none; }
+  .no-scrollbar::-webkit-scrollbar { display: none; }
+
+  .tabular { font-variant-numeric: tabular-nums; }
+
+  /* 唯一允许的键盘焦点样式 */
+  .focus-ring {
+    @apply focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 focus-visible:ring-offset-0;
+  }
+}
