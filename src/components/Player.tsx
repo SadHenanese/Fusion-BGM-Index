@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity, ListMusic, Music2, Pause, Play, SkipBack, SkipForward, Volume2, VolumeX, X,
 } from 'lucide-react'
@@ -94,7 +94,8 @@ export function Player() {
     seek((value / 100) * effectiveDuration)
   }
 
-  const playable = queue.filter((t) => t.previewSupported)
+  // position 约 4Hz 更新会驱动本组件重渲染，队列过滤只需在队列变化时重算
+  const playable = useMemo(() => queue.filter((t) => t.previewSupported), [queue])
 
   return (
     <div

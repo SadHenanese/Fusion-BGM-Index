@@ -72,6 +72,18 @@ _RESERVED_NAMES = {
 
 # 同一首曲目并发触发（悬停预取 + 拖拽）时只下载一次
 _DOWNLOAD_LOCKS: dict[str, asyncio.Lock] = {}
+_DOWNLOAD_LOCKS_MAX = 500
+# 波形预热的后台任务需要强引用，否则可能在完成前被 GC 而丢失
+_PREWARM_TASKS: set[asyncio.Task[Any]] = set()
+
+
+def _track_lock(key: str) -> asyncio.Lock:
+    """取曲目锁；超过上限时清理未持有的旧锁，防止长期运行内存线性增长。"""
+    if len(_DOWNLOAD_LOCKS) >= _DOWNLOAD_LOCKS_MAX:
+        for old in list(_DOWNLOAD_LOCKS)[:-_DOWNLOAD_LOCKS_MAX // 2]:
+            if not _DOWNLOAD_LOCKS[old].locked():
+                _DOWNLOAD_LOCKS.pop(old, None)
+    return _DOWNLOAD_LOCKS.setdefault(key, asyncio.Lock())
 # 缓存索引读写的串行锁
 _INDEX_LOCK = asyncio.Lock()
 # 同时抓取的任务数上限，避免一次拖多首把平台打爆
@@ -684,9 +696,7 @@ async def prepare_file(request: Request) -> dict[str, Any]:
     cache = _cache_dir()
     cache.mkdir(parents=True, exist_ok=True)
 
-    lock = _DOWNLOAD_LOCKS.get(key)
-    if lock is None:
-        lock = _DOWNLOAD_LOCKS.setdefault(key, asyncio.Lock())
+    lock = _track_lock(key)
 
     async with lock:
         async with _INDEX_LOCK:
@@ -714,7 +724,9 @@ async def prepare_file(request: Request) -> dict[str, Any]:
 
         # 音频已经落到本地，顺手生成波形缓存：此时解码是纯本地操作，几乎不耗时
         if track_id:
-            asyncio.create_task(_prewarm_waveform(track_id, path))
+            task = asyncio.create_task(_prewarm_waveform(track_id, path))
+            _PREWARM_TASKS.add(task)
+            task.add_done_callback(_PREWARM_TASKS.discard)
 
         return _ok(path, False)
 

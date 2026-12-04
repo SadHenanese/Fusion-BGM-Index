@@ -471,7 +471,10 @@ async def translate(text: str, target: str | None = None) -> dict[str, Any]:
     try:
         return await task
     finally:
-        _inflight.pop(cache_key, None)
+        # 多个调用者共享同一个 task：只有最后一个仍持有当前登记的调用者才清理。
+        # 否则 A 完成后 pop 掉，C 新建的 task 会被晚到的 B 误删，去重失效。
+        if _inflight.get(cache_key) is task:
+            _inflight.pop(cache_key, None)
 
 
 async def translate_for_search(keyword: str, enabled: bool = True) -> dict[str, Any]:

@@ -97,7 +97,8 @@ function DataTools() {
   const loadFolders = useStore((s) => s.loadFolders)
 
   useEffect(() => {
-    if (open) void api.cacheInfo().then(setInfo).catch(() => {})
+    if (!open) return
+    void api.cacheInfo().then(setInfo).catch((e) => setMessage(`读取缓存信息失败：${String(e)}`))
   }, [open])
 
   const clearCache = async () => {

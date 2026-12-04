@@ -321,7 +321,9 @@ export function FavoritesView() {
               size="xs"
               onClick={() => {
                 if (window.electronAPI?.showItem) window.electronAPI.showItem(exported.path)
-                else void navigator.clipboard.writeText(exported.path)
+                else void navigator.clipboard.writeText(exported.path).catch(() => {
+                  useStore.setState({ error: '复制路径失败：剪贴板不可用' })
+                })
               }}
             >
               {window.electronAPI?.showItem ? '打开所在文件夹' : '复制路径'}

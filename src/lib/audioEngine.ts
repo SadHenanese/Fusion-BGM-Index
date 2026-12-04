@@ -151,10 +151,6 @@ class AudioEngine {
     this.emit('rate', rate)
   }
 
-  get playbackRate(): number {
-    return this.rate
-  }
-
   seek(seconds: number): void {
     const el = this.ensure()
     if (Number.isFinite(el.duration)) {

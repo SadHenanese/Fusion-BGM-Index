@@ -29,11 +29,24 @@ const DATA_DIR = app.isPackaged
   ? path.join(USER_DATA, 'data')
   : path.join(BACKEND_DIR, 'data')
 const LOG_FILE = path.join(DATA_DIR, 'electron-launch.log')
+const LOG_MAX_BYTES = 1024 * 1024
+let logBytesSinceCheck = 0
 function log(...args) {
   const line = `[${new Date().toISOString()}] ${args.join(' ')}\n`
   // 只写 UTF-8 日志文件；cmd.exe 默认 GBK，中文写控制台会乱码
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true })
+    // 每写 32KB 检查一次体积，超过上限保留尾部一半，避免日志无限增长
+    logBytesSinceCheck += Buffer.byteLength(line, 'utf8')
+    if (logBytesSinceCheck >= 32 * 1024) {
+      logBytesSinceCheck = 0
+      let size = 0
+      try { size = fs.statSync(LOG_FILE).size } catch { /* 首次写入无文件 */ }
+      if (size > LOG_MAX_BYTES) {
+        const data = fs.readFileSync(LOG_FILE)
+        fs.writeFileSync(LOG_FILE, data.subarray(data.length - Math.floor(LOG_MAX_BYTES / 2)))
+      }
+    }
     fs.appendFileSync(LOG_FILE, line, 'utf8')
   } catch { /* ignore */ }
 }
@@ -114,7 +127,9 @@ async function ensureBackend() {
   }
   let exited = false
   let exitCode = null
-  backendProcess = spawn(python, [runScript], {
+  // 局部捕获本次 spawn 的进程：旧进程 exit 回调可能晚于新进程 spawn，
+  // 那时不能把全局 backendProcess（已指向新进程）误清空，否则退出时杀不到后端。
+  const proc = spawn(python, [runScript], {
     cwd: BACKEND_DIR,
     env: {
       ...process.env,
@@ -126,14 +141,15 @@ async function ensureBackend() {
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   })
-  backendProcess.stdout.on('data', (d) => log('[backend] ' + String(d).trim()))
-  backendProcess.stderr.on('data', (d) => log('[backend:err] ' + String(d).trim()))
-  backendProcess.on('error', (err) => { exited = true; log('Backend spawn error:', err.message) })
-  backendProcess.on('exit', (code) => {
+  backendProcess = proc
+  proc.stdout.on('data', (d) => log('[backend] ' + String(d).trim()))
+  proc.stderr.on('data', (d) => log('[backend:err] ' + String(d).trim()))
+  proc.on('error', (err) => { exited = true; log('Backend spawn error:', err.message) })
+  proc.on('exit', (code) => {
     exited = true
     exitCode = code
     log('Backend exited, code =', code)
-    backendProcess = null
+    if (backendProcess === proc) backendProcess = null
   })
 
   // 后端正常 1 秒内即可响应；此前固定等 12 秒，失败时窗口迟迟不出现。
@@ -167,8 +183,19 @@ function scheduleWatchdog(delay) {
     if (restarting) { scheduleWatchdog(4000); return }
     restarting = true
     log('Backend 无响应，自动重启后端')
-    try { if (backendProcess && !backendProcess.killed) backendProcess.kill() } catch { /* ignore */ }
-    backendProcess = null
+    // 等旧进程真正退出再拉起：否则 kill 后端口尚未释放，ensureBackend 的
+    // pingBackend() 可能误判"已在运行"而不 spawn，导致服务一直起不来。
+    const old = backendProcess
+    if (old && old.exitCode === null && old.signalCode === null) {
+      try { old.kill() } catch { /* ignore */ }
+      await new Promise((resolve) => {
+        if (old.exitCode !== null || old.signalCode !== null) return resolve(true)
+        old.once('exit', () => resolve(true))
+        setTimeout(() => resolve(false), 3000)
+      })
+    }
+    // 不在这里手动清空 backendProcess：旧进程的 exit 回调若晚于新进程 spawn，
+    // 局部 proc 保护会确保它只清空自己；这里清空反而可能误伤新进程。
     const ok = await ensureBackend()
     restarting = false
     restartFailures = ok ? 0 : restartFailures + 1
@@ -305,10 +332,15 @@ const https = require('https')
 function resolveUpdateRepo() {
   const fromEnv = String(process.env.BGM_UPDATE_REPO || '').trim()
   let fromPkg = ''
-  try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
-    fromPkg = String(pkg.updateRepo || '').trim()
-  } catch { /* ignore */ }
+  // 打包后 package.json 在 app.asar 内（app.getAppPath()），不在 resourcesPath 根；
+  // 开发时两者一致。逐个尝试，避免安装版永远读到"未配置更新源"。
+  for (const base of [app.getAppPath(), ROOT]) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(base, 'package.json'), 'utf8'))
+      fromPkg = String(pkg.updateRepo || '').trim()
+      if (fromPkg) break
+    } catch { /* 该路径无 package.json，继续下一个 */ }
+  }
   const raw = fromEnv || fromPkg
   if (!raw) return null
   // 允许填完整 URL，也允许 owner/repo
@@ -445,13 +477,14 @@ if (!gotLock) {
   })
 
   app.whenReady().then(async () => {
+    // activate 要在 await 之前注册：后端启动期间（最长十几秒）的激活事件不能丢
+    app.on('activate', showMainWindow)
     // 先出窗口，再拉后端：后端失败时不再让用户对着空白界面干等 12 秒
     createWindow()
     createTray()
     startBackendWatchdog()
     restarting = true
     try { await ensureBackend() } finally { restarting = false }
-    app.on('activate', showMainWindow)
   })
 
   // 托盘常驻：关闭窗口只是隐藏，进程继续提供试听控制
@@ -459,7 +492,7 @@ if (!gotLock) {
 
   app.on('before-quit', () => {
     app.isQuitting = true
-    if (watchdogTimer) { clearInterval(watchdogTimer); watchdogTimer = null }
+    if (watchdogTimer) { clearTimeout(watchdogTimer); watchdogTimer = null }
     if (backendProcess && !backendProcess.killed) {
       try { backendProcess.kill() } catch { /* ignore */ }
     }

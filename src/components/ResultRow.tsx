@@ -108,11 +108,12 @@ export function ResultRow({ track, active, list, selectable, selected, onToggleS
   const toggleFavorite = useStore((s) => s.toggleFavorite)
   const openDetail = useStore((s) => s.openDetail)
   const activeScoreQuery = useStore((s) => s.activeScoreQuery)
-  const favoriteIds = useStore((s) => s.favoriteIds)
+  // 窄订阅为布尔值：收藏 Set 换新引用或当前曲目播放位置变化时，只有真正相关的行才重渲染
+  const isFavoriteId = useStore((s) => s.favoriteIds.has(track.id))
   const favoriteStatus = useStore((s) => s.favorites.find((t) => t.id === track.id)?.favoriteStatus)
   const playing = useStore((s) => s.playing)
   const isCurrent = useCurrentTrackId() === track.id
-  const isFav = favoriteIds.has(track.id) || !!track.favoriteStatus
+  const isFav = isFavoriteId || !!track.favoriteStatus
   const status = track.favoriteStatus || favoriteStatus
   const statusMeta = status ? FAVORITE_STATUS_META[status] : null
   const showSavedBadge = isFav && !statusMeta
@@ -273,7 +274,7 @@ export function ResultRow({ track, active, list, selectable, selected, onToggleS
     }
     return items
   }, [
-    track, list, isFav, isPlaying, status, favoriteIds, downloadable, selectable, selected,
+    track, list, isFav, isPlaying, status, isFavoriteId, downloadable, selectable, selected,
     playTrack, togglePlay, openDetail, toggleFavorite, updateFavoriteMeta, onToggleSelect,
   ])
 

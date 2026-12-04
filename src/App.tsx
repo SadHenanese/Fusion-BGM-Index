@@ -122,6 +122,8 @@ export default function App() {
   // 全局播放快捷键：焦点在输入框/文本域时不抢占按键
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      // 控件已自行处理并 preventDefault（如波形 slider 的方向键定位）时不再重复处理
+      if (e.defaultPrevented) return
       const target = e.target as HTMLElement | null
       if (target && (
         target.tagName === 'INPUT'
@@ -149,8 +151,15 @@ export default function App() {
           void state.updateFavoriteMeta(track.id, { status })
         } else {
           void state.toggleFavorite(track).then(() => {
-            void useStore.getState().updateFavoriteMeta(track.id, { status })
+            // toggleFavorite 内部吞错（失败时只写 error），这里确认真的收藏成功再标记，
+            // 避免失败时仍弹出"已标记"的假提示
+            const after = useStore.getState()
+            if (after.favoriteIds.has(track.id)) {
+              void after.updateFavoriteMeta(track.id, { status })
+              after.setDragNotice(`已标记「${FAVORITE_STATUS_META[status].label}」：${track.title}`)
+            }
           })
+          return
         }
         state.setDragNotice(`已标记「${FAVORITE_STATUS_META[status].label}」：${track.title}`)
       } else if (e.key === 'Escape' && state.detailTrack) {

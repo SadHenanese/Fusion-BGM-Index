@@ -28,6 +28,16 @@ _WAVE_POINTS = 240
 _WAVE_SAMPLE_RATE = 1000
 # 同一首歌同时被详情与播放器请求时只解码一次
 _WAVE_LOCKS: dict[str, asyncio.Lock] = {}
+_WAVE_LOCKS_MAX = 500
+
+
+def _wave_lock(key: str) -> asyncio.Lock:
+    """取曲目锁；超过上限时清理未持有的旧锁，防止长期运行内存线性增长。"""
+    if len(_WAVE_LOCKS) >= _WAVE_LOCKS_MAX:
+        for old in list(_WAVE_LOCKS)[:-_WAVE_LOCKS_MAX // 2]:
+            if not _WAVE_LOCKS[old].locked():
+                _WAVE_LOCKS.pop(old, None)
+    return _WAVE_LOCKS.setdefault(key, asyncio.Lock())
 _LOCAL_AUDIO_EXTS = {
     ".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg", ".oga",
     ".opus", ".wma", ".webm", ".aiff", ".aif",
@@ -57,8 +67,10 @@ async def audio_hls(url: str, download: bool = False, filename: str = ""):
         "-f", "mp3", "pipe:1",
     ]
 
+    # stderr 不能接 PIPE 却不读取：ffmpeg 出错时刷满管道缓冲区会死锁；
+    # 也不需要它的错误文本（失败时按空响应用户提示即可），直接丢弃。
     proc = subprocess.Popen(
-        cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 
@@ -73,6 +85,11 @@ async def audio_hls(url: str, download: bool = False, filename: str = ""):
             try:
                 if proc.poll() is None:
                     proc.terminate()
+                    # terminate 后必须 wait 回收，否则客户端频繁取消会残留僵尸进程
+                    try:
+                        proc.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
             except Exception:
                 pass
             try:
@@ -244,7 +261,7 @@ async def prewarm_from_file(track_id: str, source: str | Path) -> None:
     key = wave_key(track_id=track_id)
     if await asyncio.to_thread(_read_wave_cache, key) is not None:
         return
-    lock = _WAVE_LOCKS.setdefault(key, asyncio.Lock())
+    lock = _wave_lock(key)
     async with lock:
         if await asyncio.to_thread(_read_wave_cache, key) is not None:
             return
@@ -300,7 +317,7 @@ async def audio_waveform(request: Request) -> dict[str, object]:
     if cached is not None:
         return {**cached, "cached": True}
 
-    lock = _WAVE_LOCKS.setdefault(key, asyncio.Lock())
+    lock = _wave_lock(key)
     async with lock:
         cached = await asyncio.to_thread(_read_wave_cache, key)
         if cached is not None:

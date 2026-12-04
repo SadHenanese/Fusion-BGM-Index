@@ -8,14 +8,16 @@ export function UpdateCheck() {
   const [open, setOpen] = useState(false)
   const [info, setInfo] = useState<UpdateInfo | null>(null)
   const [loading, setLoading] = useState(false)
-  const [hasChecked, setHasChecked] = useState(false)
   // 启动时静默检查一次得到的「有新版本」标记，用于折叠态的小圆点提示
   const [available, setAvailable] = useState(false)
   const runningRef = useRef(false)
+  // 可见检查只自动发起一次；失败也置位，避免 effect 在 loading 归零后反复重试
+  const visibleAttemptedRef = useRef(false)
 
   const run = async (silent = false) => {
     if (runningRef.current) return
     runningRef.current = true
+    if (!silent) visibleAttemptedRef.current = true
     if (!silent) setLoading(true)
     try {
       const res = await window.electronAPI?.checkUpdate?.()
@@ -24,7 +26,6 @@ export function UpdateCheck() {
         return
       }
       setInfo(res)
-      setHasChecked(true)
       if (res.status === 'available') setAvailable(true)
       if (res.status === 'up-to-date') setAvailable(false)
     } catch (e) {
@@ -41,10 +42,10 @@ export function UpdateCheck() {
     void run(true)
   }, [])
 
-  // 首次展开但还没检查过时，补一次可见检查
+  // 首次展开时补一次可见检查；visibleAttemptedRef 保证只自动发起一次（失败也不重试）
   useEffect(() => {
-    if (open && !hasChecked && !loading) void run(false)
-  }, [open, hasChecked, loading])
+    if (open && !loading && !visibleAttemptedRef.current) void run(false)
+  }, [open, loading])
 
   const openDownload = () => {
     if (info?.url) window.electronAPI?.openExternal(info.url)

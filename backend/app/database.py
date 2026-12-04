@@ -59,9 +59,20 @@ CREATE TABLE IF NOT EXISTS history (
     keyword TEXT NOT NULL,
     created_at INTEGER NOT NULL
 );
+
+-- 索引：这些列在每次搜索/收藏操作时被 WHERE 扫描，旧库补建不影响数据
+CREATE INDEX IF NOT EXISTS idx_history_keyword ON history(keyword);
+CREATE INDEX IF NOT EXISTS idx_cache_created ON search_cache(created_at);
+CREATE INDEX IF NOT EXISTS idx_favorites_folder ON favorites(folder_id);
+CREATE INDEX IF NOT EXISTS idx_tracks_updated ON tracks(updated_at);
 """
 
 _conn: aiosqlite.Connection | None = None
+# 单连接被所有请求共享；aiosqlite 虽把 SQL 串行投递到专用线程，但
+# 多步骤写事务（如导入备份的 DELETE+INSERT+commit）之间会让出事件循环，
+# 并发时另一请求的事务会插进来，导致半截状态或重复数据。
+# 用一把锁把整个 db() 会话串行化，确保每个函数的读-改-写-提交是原子的。
+_db_lock = asyncio.Lock()
 
 
 async def init_db() -> None:
@@ -98,10 +109,12 @@ async def close_db() -> None:
 
 @asynccontextmanager
 async def db() -> AsyncIterator[aiosqlite.Connection]:
-    if _conn is None:
-        await init_db()
-    assert _conn is not None
-    yield _conn
+    # 串行化：拿到锁之前不会让出连接，多步事务之间不会被其它请求插入
+    async with _db_lock:
+        if _conn is None:
+            await init_db()
+        assert _conn is not None
+        yield _conn
 
 
 # ---------- 搜索缓存 ----------
@@ -144,6 +157,12 @@ async def cache_clear_expired(ttl: int) -> None:
 
 
 # ---------- 结果快照（供收藏使用） ----------
+# tracks 表只被收藏列表 JOIN 读取；搜索写入的未收藏快照是孤儿数据，
+# 长时间使用会持续膨胀（实测一次搜索 176 行、日积月累上万行）。定期清理。
+_last_orphan_cleanup = 0.0
+_ORPHAN_CLEANUP_INTERVAL = 600.0
+
+
 async def upsert_tracks(tracks: list[dict[str, Any]]) -> None:
     if not tracks:
         return
@@ -173,6 +192,17 @@ async def upsert_tracks(tracks: list[dict[str, Any]]) -> None:
              risk=excluded.risk, extra=excluded.extra, updated_at=excluded.updated_at""",
             rows,
         )
+        # 每 10 分钟清理一次孤儿快照：只删未被收藏且超过 1 小时的，
+        # 保留最近搜索结果以免用户还没点收藏就被删掉。
+        global _last_orphan_cleanup
+        if now - _last_orphan_cleanup >= _ORPHAN_CLEANUP_INTERVAL:
+            await conn.execute(
+                """DELETE FROM tracks
+                WHERE updated_at < ?
+                  AND id NOT IN (SELECT track_id FROM favorites)""",
+                (now - 3600,),
+            )
+            _last_orphan_cleanup = now
         await conn.commit()
 
 

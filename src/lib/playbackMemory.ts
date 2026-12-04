@@ -35,7 +35,3 @@ export function writePosition(trackId: string, seconds: number): void {
   }
   try { localStorage.setItem(KEY, JSON.stringify(map)) } catch { /* 存储不可用时忽略 */ }
 }
-
-export function clearPositions(): void {
-  try { localStorage.removeItem(KEY) } catch { /* 忽略 */ }
-}

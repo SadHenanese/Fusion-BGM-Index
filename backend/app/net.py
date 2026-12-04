@@ -30,6 +30,9 @@ _clients: dict[tuple[int, bool, str], httpx.AsyncClient] = {}
 _clients_failures: dict[tuple[int, bool, str], int] = {}
 # 正在延迟关闭的旧连接池（避免立刻 aclose 打断同一池里的其它在途请求）
 _retiring: set[httpx.AsyncClient] = set()
+# create_task 只被事件循环弱引用，延迟关闭任务若被 GC，client.aclose() 永不执行，
+# 连接池会永久滞留 _retiring。这里保存强引用直到任务结束。
+_retire_tasks: set[asyncio.Task[Any]] = set()
 _DISCARD_AFTER_FAILURES = 3
 # 这条路"几乎是瞬间失败"的判定阈值：只有这么快才算路由本身不可用，
 # 慢（读超时）只能说明对方响应慢，换路重试会把并发量翻倍。
@@ -235,7 +238,9 @@ async def _discard_client(trust_env: bool) -> None:
     if client is None:
         return
     _retiring.add(client)
-    asyncio.create_task(_retire_client(client))
+    task = asyncio.create_task(_retire_client(client))
+    _retire_tasks.add(task)
+    task.add_done_callback(_retire_tasks.discard)
 
 
 async def request(
