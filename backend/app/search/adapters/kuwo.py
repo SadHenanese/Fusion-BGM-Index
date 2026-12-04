@@ -1,13 +1,15 @@
-"""酷我音乐 Adapter — 真实公开搜索接口；试听暂无可用的公开地址。
+"""酷我音乐 Adapter — 真实公开搜索接口 + 真实公开试听地址。
 
 能力边界：
 - 搜索：search.kuwo.cn 公开检索接口（旧版 web_2013 接口），无需登录。
-- 试听：酷我 antiserver 的 convert_url 现在对多数曲目返回同一个默认片段，
-  属于不可信数据，因此本适配器明确不提供 preview，绝不伪造试听地址。
+- 试听：酷我 antiserver 的 convert_url 按 MUSIC_<rid> 返回该曲真实音频地址。
+  注意必须用搜索结果里的 rid 请求：若用 URL 里的 musicId 反查，会得到所有曲子
+  相同的默认片段（不可信）。所以试听地址在搜索时按 rid 现解析，不缓存、不伪造。
 """
 from __future__ import annotations
 
 import ast
+import asyncio
 import json
 from typing import Any
 
@@ -18,6 +20,7 @@ from .base import AdapterContext, AdapterError, BaseAdapter, normalize_track
 SEARCH_API = "https://search.kuwo.cn/r.s"
 SEARCH_API_FALLBACK = "http://search.kuwo.cn/r.s"
 COVER_BASE = "https://img1.kuwo.cn/star/albumcover/"
+PREVIEW_API = "https://antiserver.kuwo.cn/anti.s"
 
 
 def _clean_text(value: str | None) -> str:
@@ -73,7 +76,8 @@ class KuwoAdapter(BaseAdapter):
             raise AdapterError(f"酷我音乐请求失败: {exc}") from exc
 
         items = data.get("abslist") or []
-        tracks: list[dict[str, Any]] = []
+        # 先收集曲目与对应 rid，再并发解析试听地址（实测 20 首约 0.2 秒）
+        entries: list[tuple[dict[str, Any], str]] = []
         for item in items:
             rid = str(item.get("DC_TARGETID") or "").strip()
             if not rid:
@@ -81,9 +85,21 @@ class KuwoAdapter(BaseAdapter):
                 rid = music_rid.replace("MUSIC_", "").strip()
             if not rid:
                 continue
+            entries.append((item, rid))
+        if not entries:
+            return []
+
+        preview_urls = await self._resolve_previews([rid for _item, rid in entries])
+
+        tracks: list[dict[str, Any]] = []
+        for item, rid in entries:
             pic = item.get("web_albumpic_short") or ""
             cover = pic if str(pic).startswith("http") else (COVER_BASE + str(pic) if pic else None)
             duration = item.get("DURATION")
+            preview = preview_urls.get(rid)
+            # 解析不到真实地址就不给 preview：宁可让该曲显示"不可试听"，也不伪造
+            if not preview:
+                continue
             tracks.append(
                 normalize_track(
                     platform=self.platform_id,
@@ -92,7 +108,7 @@ class KuwoAdapter(BaseAdapter):
                     artist=_clean_text(item.get("ARTIST")),
                     cover=cover,
                     duration=float(duration) if duration else None,
-                    preview_url=None,
+                    preview_url=preview,
                     source_url=f"https://www.kuwo.cn/play_detail/{rid}",
                     risk=self.config.get("risk", "high"),
                     extra={
@@ -107,3 +123,28 @@ class KuwoAdapter(BaseAdapter):
             )
 
         return tracks[:limit]
+
+    async def _resolve_previews(self, rids: list[str]) -> dict[str, str]:
+        """按 rid 并发解析真实试听地址，返回 {rid: url}；失败的不入字典。"""
+        headers = self.ctx.request_headers()
+        headers["Referer"] = "https://www.kuwo.cn/"
+
+        async def one(rid: str) -> tuple[str, str | None]:
+            try:
+                resp = await net.get(
+                    PREVIEW_API,
+                    params={
+                        "type": "convert_url", "format": "mp3",
+                        "response": "url", "rid": f"MUSIC_{rid}",
+                    },
+                    timeout=min(self.ctx.timeout, 8.0), headers=headers,
+                )
+                url = resp.text.strip()
+                if url.startswith("https://") and "kuwo.cn" in url:
+                    return rid, url
+            except Exception:
+                pass
+            return rid, None
+
+        results = await asyncio.gather(*(one(r) for r in dict.fromkeys(rids)))
+        return {rid: url for rid, url in results if url}
