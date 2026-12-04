@@ -434,23 +434,34 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
 // 观感像"发虚/毛边"；统一改为灰度抗锯齿，字形边缘更干净。
 if (process.platform === 'win32') app.commandLine.appendSwitch('disable-lcd-text')
 
-app.whenReady().then(async () => {
-  // 先出窗口，再拉后端：后端失败时不再让用户对着空白界面干等 12 秒
-  createWindow()
-  createTray()
-  startBackendWatchdog()
-  restarting = true
-  try { await ensureBackend() } finally { restarting = false }
-  app.on('activate', showMainWindow)
-})
+// 单实例锁：重复双击启动时，新进程不另起一套（会与已有实例的后端端口/托盘冲突，
+// 表现为"点了没反应、打不开"），而是让已有实例把窗口显示出来并退出。
+const gotLock = app.requestSingleInstanceLock()
+if (!gotLock) {
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) showMainWindow()
+  })
 
-// 托盘常驻：关闭窗口只是隐藏，进程继续提供试听控制
-app.on('window-all-closed', () => { /* 由托盘菜单「退出」结束进程 */ })
+  app.whenReady().then(async () => {
+    // 先出窗口，再拉后端：后端失败时不再让用户对着空白界面干等 12 秒
+    createWindow()
+    createTray()
+    startBackendWatchdog()
+    restarting = true
+    try { await ensureBackend() } finally { restarting = false }
+    app.on('activate', showMainWindow)
+  })
 
-app.on('before-quit', () => {
-  app.isQuitting = true
-  if (watchdogTimer) { clearInterval(watchdogTimer); watchdogTimer = null }
-  if (backendProcess && !backendProcess.killed) {
-    try { backendProcess.kill() } catch { /* ignore */ }
-  }
-})
+  // 托盘常驻：关闭窗口只是隐藏，进程继续提供试听控制
+  app.on('window-all-closed', () => { /* 由托盘菜单「退出」结束进程 */ })
+
+  app.on('before-quit', () => {
+    app.isQuitting = true
+    if (watchdogTimer) { clearInterval(watchdogTimer); watchdogTimer = null }
+    if (backendProcess && !backendProcess.killed) {
+      try { backendProcess.kill() } catch { /* ignore */ }
+    }
+  })
+}
