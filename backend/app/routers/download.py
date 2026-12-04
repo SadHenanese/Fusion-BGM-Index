@@ -33,6 +33,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 
 from ..config import USER_AGENT
 from ..media import find_ffmpeg
+from ..netease_url import refresh_outer_url
 
 router = APIRouter(prefix="/api/download")
 logger = logging.getLogger("bgm.download")
@@ -668,6 +669,8 @@ async def prepare_file(request: Request) -> dict[str, Any]:
     if not url:
         return _error("该结果没有可播放的音频地址，无法拖出文件")
 
+    # 网易云 outer 地址对 VIP 曲目只返回 HTML；按歌曲 ID 现解析真实地址再抓
+    url = await refresh_outer_url(url)
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         return _error("无效的音频地址")
@@ -719,6 +722,7 @@ async def prepare_file(request: Request) -> dict[str, Any]:
 @router.get("/file")
 async def download_file(url: str, platform: str = "", filename: str = "audio", referer: str = ""):
     """流式抓取正在播放的音频文件（带 Content-Disposition 触发浏览器保存）。"""
+    url = await refresh_outer_url(url)
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         return JSONResponse({"status": "unsupported", "reason": "无效地址"}, status_code=400)

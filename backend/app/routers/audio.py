@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from ..config import DATA_DIR, USER_AGENT
 from ..media import find_ffmpeg
 from .download import cached_file_for_track
+from ..netease_url import refresh_outer_url
 
 router = APIRouter(prefix="/api/audio")
 
@@ -99,6 +100,9 @@ async def audio_hls(url: str, download: bool = False, filename: str = ""):
 @router.get("/proxy")
 async def audio_proxy(url: str, request: Request):
     """流式代理真实试听地址，支持 Range 以便播放器拖动进度。不伪造音频。"""
+    # 网易云的公开 outer 地址对 VIP / 无版权曲目只返回 HTML 跳转页，
+    # 这里按歌曲 ID 现解析真实地址（带短缓存），让原本播不了的曲目可播。
+    url = await refresh_outer_url(url)
     parsed = urlparse(url)
     if parsed.scheme not in _ALLOWED_SCHEMES or not parsed.netloc:
         return JSONResponse({"status": "unsupported", "reason": "无效的音频地址"}, status_code=400)
@@ -282,6 +286,7 @@ async def audio_waveform(request: Request) -> dict[str, object]:
             return {"status": "error", "reason": "本地音频文件不存在"}
         source, is_local = path, True
     else:
+        url = await refresh_outer_url(url)
         parsed = urlparse(url)
         if parsed.scheme not in _ALLOWED_SCHEMES or not parsed.netloc:
             return {"status": "error", "reason": "无效的音频地址"}
