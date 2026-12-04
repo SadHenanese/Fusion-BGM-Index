@@ -718,10 +718,18 @@ async def search_stream(
         if _active_session is session:
             _active_session = None
 
-    # 本次会话已被新搜索取消：任务已在 finally 中清理完毕，这里必须立即收尾，
-    # 不能再写历史、去重发结果。否则被取消的旧关键词会挤进搜索历史顶部，
-    # 还会向已经切走的客户端多推一帧 results/done。
+    # 本次会话已被新搜索取消：任务已在 finally 中清理完毕，不能再写历史、
+    # 去重发结果。但绝不能裸 return——流式响应必须在关闭前发出 done 帧，
+    # 否则 Starlette 报 "ASGI callable returned without completing response"，
+    # 前端会看到不完整的流并提示"搜索服务中断"（来回切换范围时尤其明显）。
+    # 发一个带取消标记的 done：前端用 epoch 校验丢弃它，不会污染新搜索。
     if session.cancelled:
+        yield {
+            "type": "done", "total": 0,
+            "tookMs": int((time.time() - requested_at) * 1000),
+            "partial": False, "cancelled": True,
+            "hint": "本次搜索已被更新的搜索取代。",
+        }
         return
 
     collected: list[dict[str, Any]] = []

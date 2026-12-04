@@ -330,9 +330,11 @@ export const useStore = create<AppState>((set, get) => ({
       set({ error: '请输入搜索关键词' })
       return
     }
+    // 先递增代次再 abort：abort 会让旧 fetch 立刻抛错，若代次还没更新，
+    // 旧请求的 catch 可能误判成"搜索失败"并写入 error（来回切换时表现为闪红报错）。
+    const epoch = ++searchEpoch
     state.abort?.abort()
     const abort = new AbortController()
-    const epoch = ++searchEpoch
     set({
       searching: true, tracks: [], platformStates: [], error: '', hint: '',
       translation: null, activeScoreQuery: null,
